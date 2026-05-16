@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Green Tara — 绿度母</title>
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #050508; }
+    #app { position: fixed; inset: 0; }
+    #app canvas { display: block; }
+    .info {
+      position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
+      color: rgba(46,204,113,0.45); font: 13px/1 system-ui, sans-serif;
+      letter-spacing: 0.18em; pointer-events: none; z-index: 10; text-transform: uppercase;
+    }
+    .morph-btn {
+      position: fixed; top: 24px; left: 24px; z-index: 30;
+      background: rgba(46,204,113,0.08); color: rgba(46,204,113,0.85);
+      border: 1px solid rgba(46,204,113,0.25); border-radius: 6px;
+      padding: 10px 22px; font: 13px/1 system-ui, sans-serif;
+      letter-spacing: 0.08em; cursor: pointer;
+      backdrop-filter: blur(8px);
+      transition: background 0.3s, border-color 0.3s;
+    }
+    .morph-btn:hover {
+      background: rgba(46,204,113,0.16);
+      border-color: rgba(46,204,113,0.45);
+    }
+    .morph-btn:active { background: rgba(46,204,113,0.22); }
+    .cam-preview {
+      position: fixed; bottom: 24px; right: 24px; z-index: 25;
+      width: 160px; height: 120px; border-radius: 8px;
+      border: 1px solid rgba(46,204,113,0.2);
+      object-fit: cover; transform: scaleX(-1);
+      opacity: 0.5; transition: opacity 0.6s;
+      pointer-events: none;
+    }
+    .cam-preview.active { opacity: 0.85; }
+    .status-text {
+      position: fixed; top: 24px; right: 28px; z-index: 30;
+      color: rgba(46,204,113,0.35); font: 11px/1 system-ui, sans-serif;
+      letter-spacing: 0.12em; pointer-events: none; text-transform: uppercase;
+      transition: color 0.8s;
+    }
+    .status-text.morphing { color: rgba(46,204,113,0.75); }
+    .hand-indicator {
+      position: fixed; top: 50px; right: 28px; z-index: 30;
+      color: rgba(46,204,113,0.5); font: 10px/1.3 monospace;
+      pointer-events: none; text-transform: uppercase; letter-spacing: 0.08em;
+    }
+    .dist-display {
+      position: fixed; top: 24px; left: 50%; transform: translateX(-50%); z-index: 30;
+      color: #2ecc71; font: bold 18px/1 "SF Mono", "Cascadia Code", "Consolas", monospace;
+      letter-spacing: 0.06em; pointer-events: none;
+      background: rgba(5,5,8,0.8); padding: 10px 20px; border-radius: 6px;
+      border: 1px solid rgba(46,204,113,0.3);
+      transition: opacity 0.3s;
+    }
+    .dist-display.dim { opacity: 0.35; }
+    .debug {
+      position: fixed; top: 74px; left: 16px;
+      color: #2ecc71; font: 11px/1.4 "SF Mono", "Cascadia Code", monospace;
+      pointer-events: none; z-index: 20;
+      background: rgba(5,5,8,0.8); padding: 8px 12px; border-radius: 4px;
+      border: 1px solid rgba(46,204,113,0.15);
+    }
+  </style>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+Tibetan:wght@400;700&display=swap" rel="stylesheet" />
+<body>
+  <div id="app"></div>
+  <button class="morph-btn" id="morphBtn">Morph to Seed</button>
+  <video id="camVideo" playsinline autoplay muted style="position:fixed;top:104px;left:16px;width:240px;height:180px;z-index:100;border:2px solid #2ecc71;border-radius:4px;object-fit:cover;transform:scaleX(-1);"></video>
+  <video id="camPreview" class="cam-preview" autoplay playsinline muted></video>
+  <canvas id="handOverlay" style="position:fixed;top:0;left:0;width:100%;height:100%;z-index:50;pointer-events:none;"></canvas>
+  <div class="status-text" id="statusText">PHASE I — CHAOS</div>
+  <div class="hand-indicator" id="handInd"></div>
+  <div class="dist-display dim" id="distDisplay">DIST: --</div>
+  <div class="info">Green Tara &mdash; 绿度母</div>
+  <div class="debug" id="debug"></div>
+
+  <!-- ==================== Shaders ==================== -->
+  <script type="x-shader/x-vertex" id="vshader">
+    attribute float size;
+    attribute vec3 customColor;
+    attribute vec3 aTargetPosition;
+    varying vec3 vColor;
+    varying float vMorph;
+    uniform float uBreathPhase;
+    uniform float uMinScale;
+    uniform float uMaxScale;
+    uniform float uMorphProgress;
+
+    void main() {
+      vec3 morphed = mix(position, aTargetPosition, uMorphProgress);
+      vec4 mv = modelViewMatrix * vec4(morphed, 1.0);
+      gl_PointSize = size * mix(uMinScale, uMaxScale, uBreathPhase) * (180.0 / -mv.z);
+      gl_Position = projectionMatrix * mv;
+      vColor = customColor;
+      vMorph = uMorphProgress;
+    }
+  </script>
+
+  <script type="x-shader/x-fragment" id="fshader">
+    varying vec3 vColor;
+
+    void main() {
+      float d = length(gl_PointCoord - 0.5) * 2.0;
+      // Gaussian core — tight, soft, no hard edge
+      float core = exp(-d * d * 3.6) * 0.82;
+      float halo = exp(-d * 1.4) * 0.10;
+      float alpha = core + halo;
+      gl_FragColor = vec4(vColor * alpha, alpha);
+    }
+  </script>
+
+  <!-- ==================== Three.js (local) ==================== -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    }
+  }
+  </script>
+
+  <!-- ==================== GSAP (local) ==================== -->
+  <script src="/node_modules/gsap/dist/gsap.min.js"></script>
+
+  <!-- ==================== MediaPipe Hands (local) ==================== -->
+  <script src="/public/mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="/public/mediapipe/drawing_utils/drawing_utils.js"></script>
+  <script src="/public/mediapipe/hands/hands.js"></script>
+
+  <!-- ==================== Main ==================== -->
+  <script type="module">
+    import * as THREE from 'three';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+    const debugEl = document.getElementById('debug');
+    const debugLines = [];
+    function log(msg) {
+      debugLines.push(msg);
+      if (debugLines.length > 12) debugLines.shift();
+      debugEl.textContent = debugLines.join('\n');
+      console.log('[GreenTara]', msg);
+    }
+    function setStatus(key, val) {
+      // Update a named status line; redraw all
+      const idx = debugLines.findIndex(l => l.startsWith(key + ':'));
+      const line = `${key}: ${val}`;
+      if (idx >= 0) debugLines[idx] = line;
+      else debugLines.push(line);
+      if (debugLines.length > 12) debugLines.shift();
+      debugEl.textContent = debugLines.join('\n');
+    }
+    window.onerror = (msg, src, line) => {
+      debugLines.push(`ERR: ${msg} @ ${src}:${line}`);
+      debugEl.textContent = debugLines.join('\n');
+    };
+
+    // ---- DEBUG Step 4: Hand keypoint overlay canvas ----
+    const handOverlay = document.getElementById('handOverlay');
+    const handCtx = handOverlay.getContext('2d');
+    function resizeOverlay() {
+      handOverlay.width = innerWidth;
+      handOverlay.height = innerHeight;
+    }
+    resizeOverlay();
+    window.addEventListener('resize', resizeOverlay);
+
+    // MediaPipe hand connections (21-landmark skeleton)
+    const HAND_CONNECTIONS = [
+      [0,1],[1,2],[2,3],[3,4],      // thumb
+      [0,5],[5,6],[6,7],[7,8],      // index
+      [0,9],[9,10],[10,11],[11,12], // middle
+      [0,13],[13,14],[14,15],[15,16], // ring
+      [0,17],[17,18],[18,19],[19,20], // pinky
+      [5,9],[9,13],[13,17],         // palm
+    ];
+
+    function drawHands(results) {
+      handCtx.clearRect(0, 0, handOverlay.width, handOverlay.height);
+      if (!results || !results.multiHandLandmarks || results.multiHandLandmarks.length === 0) return;
+
+      const landmarksList = results.multiHandLandmarks;
+
+      for (const landmarks of landmarksList) {
+        // Draw connections
+        handCtx.strokeStyle = '#2ecc71';
+        handCtx.lineWidth = 2;
+        for (const [a, b] of HAND_CONNECTIONS) {
+          const ax = landmarks[a].x * handOverlay.width;
+          const ay = landmarks[a].y * handOverlay.height;
+          const bx = landmarks[b].x * handOverlay.width;
+          const by = landmarks[b].y * handOverlay.height;
+          handCtx.beginPath();
+          handCtx.moveTo(ax, ay);
+          handCtx.lineTo(bx, by);
+          handCtx.stroke();
+        }
+
+        // Draw landmarks
+        handCtx.fillStyle = '#ffffff';
+        for (let i = 0; i < landmarks.length; i++) {
+          const px = landmarks[i].x * handOverlay.width;
+          const py = landmarks[i].y * handOverlay.height;
+          handCtx.beginPath();
+          handCtx.arc(px, py, 4, 0, Math.PI * 2);
+          handCtx.fill();
+        }
+      }
+    }
+
+    // ---- DEBUG Step 3: Keyboard tracking ----
+    const keys = {};
+    window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; });
+    window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+    try {
+      log('Starting...');
+
+      // ---- Config ----
+      const COUNT = 10000;
+      const SPHERE_R = 50;
+      const BREATH_CYCLE = 4.5;
+      const BREATH_MIN = 0.8;
+      const BREATH_MAX = 1.2;
+      const BROWNIAN_SPEED = 0.02;
+      // Colors are deliberately dark — additive blending multiplies perceived brightness
+      const COLORS = [
+        [0.05, 0.22, 0.11],  // primary green
+        [0.035, 0.15, 0.075], // darker variant
+        [0.07, 0.28, 0.14],  // lighter accent
+      ];
+
+      // ---- Scene, Camera, Renderer ----
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x050508);
+      scene.fog = new THREE.FogExp2(0x050508, 0.00025);
+
+      const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 200);
+      camera.position.set(0, 0, 35);
+      camera.lookAt(0, 0, 0);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.setClearColor(0x050508);
+      document.getElementById('app').appendChild(renderer.domElement);
+      log('Renderer OK');
+
+      // ---- Canvas Seed-Syllable Generator ----
+      /**
+       * Renders Tibetan text onto an offscreen canvas, scans pixel alpha,
+       * and returns a normalized 3D point cloud of ~targetCount points.
+       * @param {string} text - The seed syllable (e.g. "ཏཱཾ")
+       * @param {number} targetCount - Desired output point count
+       * @returns {Float32Array} flat array [x,y,z, x,y,z, ...]
+       */
+      function generateSeedPointsFromText(text, targetCount) {
+        const CANVAS_SIZE = 512;
+        const FONT_SIZE = 380;
+        const OUTPUT_SCALE = 7.0;
+
+        const canvas = document.createElement('canvas');
+        canvas.width = CANVAS_SIZE;
+        canvas.height = CANVAS_SIZE;
+        const ctx = canvas.getContext('2d');
+
+        // Tibetan font stack: Google Font → Windows built-in → any serif
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `${FONT_SIZE}px "Noto Serif Tibetan", "Microsoft Himalaya", "Tibetan Machine Uni", serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, CANVAS_SIZE / 2, CANVAS_SIZE / 2);
+
+        // Scan pixels for alpha > threshold
+        const imageData = ctx.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+        const data = imageData.data;
+        const samples = [];
+
+        for (let py = 0; py < CANVAS_SIZE; py++) {
+          for (let px = 0; px < CANVAS_SIZE; px++) {
+            const alpha = data[(py * CANVAS_SIZE + px) * 4 + 3];
+            if (alpha > 128) {
+              samples.push({ x: px, y: py });
+            }
+          }
+        }
+
+        if (samples.length === 0) {
+          console.warn('[GreenTara] No text pixels found — using fallback random target');
+          const fallback = new Float32Array(targetCount * 3);
+          for (let i = 0; i < targetCount; i++) {
+            const i3 = i * 3;
+            fallback[i3]     = (Math.random() - 0.5) * OUTPUT_SCALE * 2;
+            fallback[i3 + 1] = (Math.random() - 0.5) * OUTPUT_SCALE * 2;
+            fallback[i3 + 2] = (Math.random() - 0.5) * 0.35;
+          }
+          return fallback;
+        }
+
+        // Normalize coordinate space
+        const cx = CANVAS_SIZE / 2;
+        const cy = CANVAS_SIZE / 2;
+        const normalizer = OUTPUT_SCALE / CANVAS_SIZE;
+        const result = new Float32Array(targetCount * 3);
+
+        for (let i = 0; i < targetCount; i++) {
+          // Randomly sample from valid pixels + sub-pixel jitter for organic feel
+          const s = samples[Math.floor(Math.random() * samples.length)];
+          const jx = (Math.random() - 0.5) * 0.65;
+          const jy = (Math.random() - 0.5) * 0.65;
+
+          const i3 = i * 3;
+          // Canvas Y is top-down → flip for 3D Y-up convention
+          result[i3]     = (s.x + jx - cx) * normalizer;
+          result[i3 + 1] = -(s.y + jy - cy) * normalizer;
+          result[i3 + 2] = (Math.random() - 0.5) * 0.35;
+        }
+
+        log(`Seed syllable sampled: ${samples.length} pixels → ${targetCount} 3D points`);
+        return result;
+      }
+
+      // ---- Generate particle data ----
+      // Wait for font to load before canvas rendering
+      log('Loading Tibetan font...');
+      await document.fonts.ready;
+      await document.fonts.load('380px "Noto Serif Tibetan"').catch(() => {});
+      await document.fonts.load('380px "Microsoft Himalaya"').catch(() => {});
+      log('Font ready, generating seed points...');
+
+      const positions = new Float32Array(COUNT * 3);
+      const homePositions = new Float32Array(COUNT * 3);
+      const colors = new Float32Array(COUNT * 3);
+      const sizes = new Float32Array(COUNT);
+      const velocities = new Float32Array(COUNT * 3);
+      const targetPositions = generateSeedPointsFromText('ཏཱཾ', COUNT);
+
+      for (let i = 0; i < COUNT; i++) {
+        // --- Chaos: uniform sphere volume distribution ---
+        const u = Math.random();
+        const theta = Math.random() * Math.PI * 2;
+        const phi = Math.acos(2 * Math.random() - 1);
+        const r = SPHERE_R * Math.cbrt(u);
+        const x = r * Math.sin(phi) * Math.cos(theta);
+        const y = r * Math.sin(phi) * Math.sin(theta);
+        const z = r * Math.cos(phi);
+
+        const i3 = i * 3;
+        positions[i3] = x;
+        positions[i3 + 1] = y;
+        positions[i3 + 2] = z;
+        homePositions[i3] = x;
+        homePositions[i3 + 1] = y;
+        homePositions[i3 + 2] = z;
+
+        velocities[i3] = (Math.random() - 0.5) * 0.002;
+        velocities[i3 + 1] = (Math.random() - 0.5) * 0.002;
+        velocities[i3 + 2] = (Math.random() - 0.5) * 0.002;
+
+        // Color palette
+        const pick = Math.random();
+        let cr, cg, cb;
+        if (pick < 0.5) [cr, cg, cb] = COLORS[0];
+        else if (pick < 0.8) [cr, cg, cb] = COLORS[1];
+        else [cr, cg, cb] = COLORS[2];
+
+        const bright = 0.7 + Math.random() * 0.3;
+        colors[i3] = cr * bright;
+        colors[i3 + 1] = cg * bright;
+        colors[i3 + 2] = cb * bright;
+
+        sizes[i] = 0.65 * (0.5 + Math.random() * 1.2);
+      }
+      log(`Generated ${COUNT} particles + seed-syllable target`);
+
+      // ---- ShaderMaterial ----
+      const shaderUniforms = {
+        uBreathPhase: { value: 0.5 },
+        uMinScale: { value: BREATH_MIN },
+        uMaxScale: { value: BREATH_MAX },
+        uMorphProgress: { value: 0.0 },
+      };
+
+      const material = new THREE.ShaderMaterial({
+        uniforms: shaderUniforms,
+        vertexShader: document.getElementById('vshader').textContent,
+        fragmentShader: document.getElementById('fshader').textContent,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        depthTest: true,
+        transparent: true,
+      });
+
+      // ---- BufferGeometry + Points ----
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute('customColor', new THREE.BufferAttribute(colors, 3));
+      geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+      geometry.setAttribute('aTargetPosition', new THREE.BufferAttribute(targetPositions, 3));
+
+      const points = new THREE.Points(geometry, material);
+      points.frustumCulled = false;
+      scene.add(points);
+      log('Points added to scene');
+
+      // ---- Post-processing: Bloom ----
+      const composer = new EffectComposer(renderer);
+      composer.addPass(new RenderPass(scene, camera));
+
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(innerWidth, innerHeight),
+        1.0,   // strength
+        0.5,   // radius
+        0.1,   // threshold
+      );
+      composer.addPass(bloomPass);
+      log('Bloom pass added');
+
+      // ---- Gesture-controlled morphing (MediaPipe Hands) ----
+      const statusEl = document.getElementById('statusText');
+      const handIndEl = document.getElementById('handInd');
+      const camPreview = document.getElementById('camPreview');
+      const camVideo = document.getElementById('camVideo');
+      const morphBtn = document.getElementById('morphBtn');
+      const distDisplay = document.getElementById('distDisplay');
+
+      // Toggle: gesture mode vs button mode
+      let gestureActive = false;
+      let handTargetProgress = 0.0;
+      let handsVisible = false;
+      let lastHandSeen = 0;
+
+      const LERP_SPEED_IN = 0.07;   // responsive when hands present
+      const LERP_SPEED_OUT = 0.018; // slow release when hands leave
+
+      // Distance thresholds (normalised 0..1 coordinates)
+      const DIST_CLOSE = 0.10;  // palms touching   → progress 1.0 (tested: 0.0959)
+      const DIST_FAR   = 0.35;  // hands apart      → progress 0.0 (tested: 0.3687)
+
+      function mapHandDistance(dist) {
+        return 1.0 - Math.max(0, Math.min(1, (dist - DIST_CLOSE) / (DIST_FAR - DIST_CLOSE)));
+      }
+
+      // ---- MediaPipe Hands (defensive init) ----
+      let hands = null;
+
+      if (typeof window.Hands === 'undefined') {
+        log('MediaPipe Hands CDN failed to load');
+        setStatus('MediaPipe', 'FAIL — CDN not loaded');
+      } else {
+        try {
+          hands = new window.Hands({
+            locateFile: (file) =>
+              `/public/mediapipe/hands/${file}`,
+          });
+
+          hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.5,
+          });
+
+          hands.onResults((results) => {
+            try {
+              // DEBUG: Step 2 — confirm callback fires
+              console.log("MediaPipe is active!");
+              // Guard: bail early if no valid results
+              if (!results || !results.multiHandLandmarks) {
+                handsVisible = false;
+                drawHands(null);
+                return;
+              }
+
+              // DEBUG: Step 4 — draw hand keypoints on overlay canvas
+              drawHands(results);
+
+              const count = results.multiHandLandmarks.length;
+              setStatus('Hands', count >= 2 ? 'Yes (2)' : count === 1 ? '1 only' : 'No');
+
+              if (count >= 2) {
+                // Two hands: get palm center (landmark 9: middle-finger MCP)
+                const lh = results.multiHandLandmarks[0];
+                const rh = results.multiHandLandmarks[1];
+                const lm = 9;
+                const dx = lh[lm].x - rh[lm].x;
+                const dy = lh[lm].y - rh[lm].y;
+                const dz = (lh[lm].z || 0) - (rh[lm].z || 0);
+                const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+                handTargetProgress = mapHandDistance(dist);
+                handsVisible = true;
+                lastHandSeen = performance.now();
+
+                setStatus('Dist', dist.toFixed(4));
+                distDisplay.textContent = `DIST: ${dist.toFixed(4)}`;
+                distDisplay.classList.remove('dim');
+              } else {
+                handsVisible = false;
+                distDisplay.classList.add('dim');
+                if (count === 0) distDisplay.textContent = 'DIST: --';
+                setStatus('Dist', '--');
+              }
+
+              gestureActive = true;
+            } catch (e) {
+              // Silently ignore transient gesture calc errors
+              handsVisible = false;
+            }
+          });
+
+          setStatus('MediaPipe', 'OK');
+          log('MediaPipe Hands initialized');
+        } catch (e) {
+          log(`MediaPipe init error: ${e.message}`);
+          setStatus('MediaPipe', `FAIL — ${e.message}`);
+          hands = null;
+        }
+      }
+
+      // ---- Camera (native getUserMedia, no MediaPipe Camera util) ----
+      let videoStream = null;
+      let frameLoop = null;
+      let cameraOk = false;
+
+      async function startCamera() {
+        try {
+          log('Requesting camera...');
+          videoStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              width: { ideal: 640 },
+              height: { ideal: 480 },
+              facingMode: 'user',
+            },
+          });
+
+          camVideo.srcObject = videoStream;
+          camVideo.setAttribute('playsinline', '');
+          camVideo.setAttribute('autoplay', '');
+          await camVideo.play();
+
+          camPreview.srcObject = videoStream;
+          camPreview.classList.add('active');
+          cameraOk = true;
+
+          morphBtn.style.opacity = '0.4';
+          morphBtn.textContent = 'Gesture Mode';
+          handIndEl.textContent = 'CAMERA OK — SHOW BOTH HANDS';
+          setStatus('Camera', 'OK');
+          log('Camera active — gesture control ready');
+
+          // Process frames on each video frame callback
+          let frameCount = 0;
+          function processFrame() {
+            frameCount++;
+            // DEBUG Step 5: log every 60 frames (~1s) to confirm hands.send is called
+            if (frameCount % 60 === 0) {
+              const readyState = camVideo.readyState;
+              const hasHands = !!hands;
+              setStatus('SendFrames', `#${frameCount} ready=${readyState} hands=${hasHands}`);
+              console.log(`[GreenTara] processFrame #${frameCount} — video.readyState=${readyState}, hands=${hasHands ? 'OK' : 'null'}`);
+            }
+            if (camVideo.readyState >= 2 && hands) {
+              hands.send({ image: camVideo }).catch(() => {});
+            }
+            frameLoop = requestAnimationFrame(processFrame);
+          }
+          processFrame();
+
+        } catch (err) {
+          cameraOk = false;
+          setStatus('Camera', 'FAIL');
+          log(`Camera error: ${err.name} — ${err.message}`);
+          if (err.name === 'NotAllowedError') {
+            handIndEl.textContent = 'CAMERA DENIED — CHECK PERMISSIONS';
+          } else if (err.name === 'NotFoundError') {
+            handIndEl.textContent = 'NO CAMERA FOUND';
+          } else {
+            handIndEl.textContent = `CAMERA ERROR: ${err.name}`;
+          }
+          // Allow manual button fallback
+          morphBtn.style.opacity = '1';
+          morphBtn.textContent = 'Morph to Seed';
+        }
+      }
+
+      // Also wire button as fallback when camera fails
+      morphBtn.addEventListener('click', () => {
+        if (videoStream) return; // gesture mode active, ignore
+        const to = shaderUniforms.uMorphProgress.value < 0.5 ? 1.0 : 0.0;
+        morphBtn.textContent = to > 0.5 ? 'Morph to Chaos' : 'Morph to Seed';
+        gsap.to(shaderUniforms.uMorphProgress, {
+          value: to,
+          duration: 2.5,
+          ease: 'power2.inOut',
+        });
+      });
+
+      startCamera();
+
+      // ---- Resize handler ----
+      window.addEventListener('resize', () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+        renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+        composer.setSize(innerWidth, innerHeight);
+      });
+
+      // ---- Animation loop ----
+      const clock = new THREE.Clock();
+
+      function animate() {
+        requestAnimationFrame(animate);
+
+        const t = clock.getElapsedTime();
+
+        // Breathing phase
+        const raw = Math.sin((t / BREATH_CYCLE) * Math.PI * 2);
+        shaderUniforms.uBreathPhase.value = (raw + 1) / 2;
+
+        // Gesture-driven morph lerp (with safety clamp)
+        const currentP = shaderUniforms.uMorphProgress.value;
+        const targetP = handsVisible ? handTargetProgress : 0.0;
+        const lerpSpeed = handsVisible ? LERP_SPEED_IN : LERP_SPEED_OUT;
+        let newP = currentP + (targetP - currentP) * lerpSpeed;
+        // Safety: clamp to [0, 1] and force to 0 if camera failed entirely
+        newP = Math.max(0, Math.min(1, newP));
+        if (!cameraOk && !videoStream) newP = 0.0;
+
+        // DEBUG Step 3: Press 'T' to force morph to seed syllable
+        if (keys['t']) {
+          newP = 1.0;
+          if (Math.abs(shaderUniforms.uMorphProgress.value - 1.0) > 0.01) {
+            console.log('[GreenTara] T pressed — forcing uMorphProgress to 1.0');
+          }
+        }
+
+        shaderUniforms.uMorphProgress.value = newP;
+        setStatus('Progress', newP.toFixed(3));
+
+        // Status text
+        if (newP > 0.85) {
+          statusEl.textContent = 'PHASE II — SEED SYLLABLE';
+          statusEl.classList.add('morphing');
+        } else if (newP < 0.15) {
+          statusEl.textContent = 'PHASE I — CHAOS';
+          statusEl.classList.remove('morphing');
+        } else {
+          statusEl.textContent = 'TRANSITIONING';
+          statusEl.classList.add('morphing');
+        }
+
+        // Decay hand visibility after 1s without detection
+        if (handsVisible && performance.now() - lastHandSeen > 1000) {
+          handsVisible = false;
+        }
+
+        // Brownian motion
+        for (let i = 0; i < COUNT; i++) {
+          const i3 = i * 3;
+          velocities[i3] += (Math.random() - 0.5) * BROWNIAN_SPEED * 0.02;
+          velocities[i3 + 1] += (Math.random() - 0.5) * BROWNIAN_SPEED * 0.02;
+          velocities[i3 + 2] += (Math.random() - 0.5) * BROWNIAN_SPEED * 0.02;
+
+          // Clamp speed
+          const sx = velocities[i3], sy = velocities[i3 + 1], sz = velocities[i3 + 2];
+          const spd = Math.sqrt(sx * sx + sy * sy + sz * sz);
+          if (spd > BROWNIAN_SPEED) {
+            const s = BROWNIAN_SPEED / spd;
+            velocities[i3] *= s; velocities[i3 + 1] *= s; velocities[i3 + 2] *= s;
+          }
+
+          positions[i3] += velocities[i3];
+          positions[i3 + 1] += velocities[i3 + 1];
+          positions[i3 + 2] += velocities[i3 + 2];
+
+          // Elastic return
+          positions[i3] += (homePositions[i3] - positions[i3]) * 0.015;
+          positions[i3 + 1] += (homePositions[i3 + 1] - positions[i3 + 1]) * 0.015;
+          positions[i3 + 2] += (homePositions[i3 + 2] - positions[i3 + 2]) * 0.015;
+        }
+        geometry.attributes.position.needsUpdate = true;
+
+        // Subtle camera orbit
+        camera.position.x = Math.sin(t * 0.1) * 35;
+        camera.position.z = Math.cos(t * 0.1) * 35;
+        camera.lookAt(0, 0, 0);
+
+        composer.render();
+      }
+
+      animate();
+      log('Animation loop started');
+      log('READY — 10,000 particles in Chaos state');
+
+      // Debug panel stays visible — it shows live camera + hands status
+
+    } catch (e) {
+      debugEl.style.display = 'block';
+      debugEl.textContent += `FATAL: ${e.message}\n${e.stack}`;
+      console.error(e);
+    }
+  </script>
+</body>
+</html>

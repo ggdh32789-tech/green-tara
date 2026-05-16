@@ -1,0 +1,22 @@
+{
+  "name": "green-tara",
+  "version": "0.1.0",
+  "description": "Green Tara — WebGL 3D Interactive Art",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "postinstall": "node copy-libs.js",
+    "copy-mediapipe": "node copy-libs.js"
+  },
+  "dependencies": {
+    "@mediapipe/camera_utils": "^0.3.1675466862",
+    "@mediapipe/drawing_utils": "^0.3.1675466124",
+    "@mediapipe/hands": "^0.4.1675469240",
+    "gsap": "^3.12.5",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "serve": "^14.2.4"
+  }
+}
